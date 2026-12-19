@@ -126,4 +126,22 @@ class SystemVulkanSelectionTest {
         assertEquals("imports/chosen/icd.json", LinuxVulkanDriver.resolveIcdPath("chosen", true,
             { error("manual must not prepare the system bridge") }, { "imports/$it/icd.json" }))
     }
+
+    @Test fun pixel10HiddenSysfsTakesTheOnlyAccessibleUnidentifiedNode() {
+        val nodes = arrayOf("renderD128")
+        assertEquals("/dev/dri/renderD128", SystemVulkanDriver.findUnidentifiedRenderNode(nodes,
+            { it == "/dev/dri/renderD128" }, { null }))
+    }
+
+    @Test fun hiddenSysfsNeverGuessesBetweenTwoUnknownNodes() {
+        assertNull(SystemVulkanDriver.findUnidentifiedRenderNode(null,
+            { it == "/dev/dri/renderD128" || it == "/dev/dri/renderD129" }, { null }))
+    }
+
+    @Test fun hiddenSysfsSkipsNodesOwnedByOtherDrivers() {
+        val drivers = mapOf("/dev/dri/renderD128" to "exynos-drm")
+        assertEquals("/dev/dri/renderD129", SystemVulkanDriver.findUnidentifiedRenderNode(null,
+            { it == "/dev/dri/renderD128" || it == "/dev/dri/renderD129" }, { drivers[it] }))
+        assertNull("no accessible node", SystemVulkanDriver.findUnidentifiedRenderNode(null, { false }, { null }))
+    }
 }

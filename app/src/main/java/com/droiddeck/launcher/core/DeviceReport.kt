@@ -206,6 +206,10 @@ object DeviceReport {
             File("/vendor/lib64/hw/vulkan.adreno.so").exists() -> "/vendor/lib64/hw/vulkan.adreno.so"
             else -> "not at the usual path"
         })
+        if (SystemVulkanDriver.isPowerVr()) {
+            k("Render nodes", runCatching { SystemVulkanDriver.renderNodeDiagnostics() }.getOrNull())
+            k("Render node in use", SystemVulkanDriver.renderNodePath() ?: "none usable")
+        }
 
         h("Display")
         k("Session output", SessionState.outputSize?.let { "${it.first}x${it.second}" })

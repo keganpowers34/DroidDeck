@@ -80,7 +80,84 @@ public final class SystemVulkanDriver {
     public static String renderNodePath() {
         String[] nodes = new File("/dev/dri").list();
         if (nodes == null) nodes = new File("/sys/class/drm").list();
-        return findRenderNode(nodes, SystemVulkanDriver::renderNodeAvailable);
+        String confirmed = findRenderNode(nodes, SystemVulkanDriver::renderNodeAvailable);
+        if (confirmed != null) return confirmed;
+        // Pixel 10 (Tensor G5): some builds deny untrusted apps both the sysfs driver link and
+        // uevent, so the node's identity can't be read even though the vendor PowerVR HAL itself
+        // opens it fine. With the PowerVR HAL present and no other GPU driver claiming a node,
+        // take the single accessible render node whose identity is unreadable.
+        String hal = hal();
+        if (hal == null || !hal.endsWith("/vulkan.powervr.so")) return null;
+        return findUnidentifiedRenderNode(nodes, SystemVulkanDriver::accessibleRenderNode,
+                node -> identity(new File("/sys/class/drm/" + new File(node).getName() + "/device")));
+    }
+
+    /** The only accessible node whose sysfs identity is unreadable, or null if none or ambiguous. */
+    static String findUnidentifiedRenderNode(String[] nodes, Predicate<String> accessible,
+            java.util.function.Function<String, String> identity) {
+        TreeSet<String> candidates = new TreeSet<>();
+        for (int minor = 128; minor < 192; minor++) candidates.add("renderD" + minor);
+        if (nodes != null) for (String node : nodes)
+            if (node.matches("renderD[0-9]+")) candidates.add(node);
+        String found = null;
+        for (String node : candidates) {
+            String path = "/dev/dri/" + node;
+            if (!accessible.test(path)) continue;
+            String driver = identity.apply(path);
+            if (driver != null) {
+                if (powerVrDriver(driver)) return path;
+                continue; // another GPU (e.g. a display controller) owns this node
+            }
+            if (found != null) return null; // two unknown nodes: don't guess
+            found = path;
+        }
+        return found;
+    }
+
+    private static boolean accessibleRenderNode(String node) {
+        try {
+            return renderNodeAvailable(OsConstants.S_ISCHR(Os.stat(node).st_mode),
+                    Os.access(node, OsConstants.R_OK), Os.access(node, OsConstants.W_OK));
+        } catch (ErrnoException error) {
+            return false;
+        }
+    }
+
+    /** The kernel driver name for a DRM device directory, or null when Android hides it. */
+    static String identity(File device) {
+        try {
+            return Files.readSymbolicLink(new File(device, "driver").toPath()).getFileName().toString();
+        } catch (IOException | RuntimeException error) {
+            try (BufferedReader input = Files.newBufferedReader(
+                    new File(device, "uevent").toPath(), StandardCharsets.US_ASCII)) {
+                String line;
+                while ((line = input.readLine()) != null)
+                    if (line.startsWith("DRIVER=")) return line.substring(7);
+            } catch (IOException | RuntimeException ignored) { }
+            return null;
+        }
+    }
+
+    /** One line per accessible or present render node, for the device report. */
+    public static String renderNodeDiagnostics() {
+        StringBuilder out = new StringBuilder();
+        for (int minor = 128; minor < 136; minor++) {
+            String path = "/dev/dri/renderD" + minor;
+            String state;
+            try {
+                boolean chr = OsConstants.S_ISCHR(Os.stat(path).st_mode);
+                state = (chr ? "chr" : "not-chr") + (Os.access(path, OsConstants.R_OK) ? " r" : " -")
+                        + (Os.access(path, OsConstants.W_OK) ? "w" : "-");
+            } catch (ErrnoException error) {
+                if (error.errno == OsConstants.ENOENT) continue;
+                state = "stat " + OsConstants.errnoName(error.errno);
+            }
+            String driver = identity(new File("/sys/class/drm/renderD" + minor + "/device"));
+            if (out.length() > 0) out.append("; ");
+            out.append("renderD").append(minor).append(' ').append(state)
+               .append(" driver=").append(driver == null ? "hidden" : driver);
+        }
+        return out.length() == 0 ? "no render nodes visible" : out.toString();
     }
 
     static String findRenderNode(String[] nodes, Predicate<String> available) {
